@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Calendar Secretary</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* Custom font for a clean look */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fc;
+        }
+        /* Custom pulse animation for the recording state */
+        .mic-pulse {
+            animation: pulse-red 1.5s infinite;
+        }
+        @keyframes pulse-red {
+            0% {
+                box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
+            }
+            70% {
+                box-shadow: 0 0 0 25px rgba(239, 68, 68, 0);
+            }
+            100% {
+                box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+            }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <!-- Main Container -->
+    <div class="w-full max-w-lg bg-white shadow-xl rounded-3xl p-6 md:p-10 border border-gray-100">
+
+        <!-- Header -->
+        <header class="text-center mb-8">
+            <div class="text-indigo-600 mb-2"><i data-lucide="calendar-check" class="w-8 h-8 mx-auto"></i></div>
+            <h1 class="text-3xl font-bold text-gray-800">Voice Secretary</h1>
+            <p class="text-gray-500 mt-1">Schedule, cancel, or reschedule by voice command.</p>
+        </header>
+
+        <!-- Status Area -->
+        <div id="status-box" class="min-h-[120px] bg-gray-50 p-4 rounded-xl border border-gray-200 mb-8 transition-colors duration-300">
+            <p id="status-title" class="text-sm font-semibold text-gray-700 mb-1">Current Status:</p>
+            <p id="status-message" class="text-gray-600 italic">Press the microphone button and speak a command!</p>
+        </div>
+
+        <!-- Microphone Button Area -->
+        <div class="flex flex-col items-center justify-center">
+            <button id="mic-button" class="w-24 h-24 rounded-full bg-indigo-500 text-white flex items-center justify-center shadow-lg hover:shadow-xl transition-all duration-200 focus:outline-none focus:ring-4 focus:ring-indigo-300 transform hover:scale-105">
+                <i data-lucide="mic" class="w-10 h-10"></i>
+            </button>
+            <p id="mic-label" class="mt-4 text-gray-500 font-medium">Click to Speak</p>
+        </div>
+        
+        <!-- Detailed Results Area -->
+        <div class="mt-8 pt-4 border-t border-gray-200">
+            <h2 class="text-lg font-bold text-gray-800 mb-3">Workflow Log</h2>
+            <div id="log-transcription" class="bg-white p-3 rounded-lg border border-dashed border-gray-300 mb-3">
+                <p class="font-semibold text-indigo-600">1. Transcription:</p>
+                <code class="text-sm text-gray-700 block mt-1" id="transcription-text">Awaiting command...</code>
+            </div>
+            <div id="log-intent" class="bg-white p-3 rounded-lg border border-dashed border-gray-300 mb-3">
+                <p class="font-semibold text-indigo-600">2. Intent:</p>
+                <code class="text-sm text-gray-700 block mt-1 whitespace-pre-wrap" id="intent-json">Awaiting transcription...</code>
+            </div>
+            <div id="log-action" class="bg-white p-3 rounded-lg border border-dashed border-gray-300">
+                <p class="font-semibold text-indigo-600">3. Calendar Action:</p>
+                <code class="text-sm text-gray-700 block mt-1 whitespace-pre-wrap" id="action-result">Awaiting intent processing...</code>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // API Configuration
+        const BASE_URL = "http://127.0.0.1:5000";
+        const TRANSCRIBE_URL = `${BASE_URL}/transcribe`;
+        const SCHEDULE_URL = `${BASE_URL}/schedule`;
+        
+        // UI Elements
+        const micButton = document.getElementById('mic-button');
+        const micIcon = micButton.querySelector('i');
+        const micLabel = document.getElementById('mic-label');
+        const statusBox = document.getElementById('status-box');
+        const statusTitle = document.getElementById('status-title');
+        const statusMessage = document.getElementById('status-message');
+        const transcriptionText = document.getElementById('transcription-text');
+        const intentJson = document.getElementById('intent-json');
+        const actionResult = document.getElementById('action-result');
+
+        // Recording State
+        let mediaRecorder;
+        let audioChunks = [];
+        let isRecording = false;
+        let stream;
+
+        // --- Utility Functions ---
+
+        /** Updates the main status box and log messages. */
+        function updateStatus(title, message, isError = false) {
+            statusTitle.textContent = title;
+            statusMessage.textContent = message;
+            
+            // Reset box style
+            statusBox.classList.remove('bg-red-100', 'bg-green-100', 'border-red-400', 'border-green-400', 'bg-gray-50', 'border-gray-200');
+            statusTitle.classList.remove('text-red-700', 'text-green-700', 'text-gray-700');
+            statusMessage.classList.remove('text-red-600', 'text-green-600', 'text-gray-600');
+
+            if (isError || title === 'Conflict') {
+                statusBox.classList.add('bg-red-100', 'border-red-400');
+                statusTitle.classList.add('text-red-700');
+                statusMessage.classList.add('text-red-600');
+            } else if (title === 'Success') {
+                statusBox.classList.add('bg-green-100', 'border-green-400');
+                statusTitle.classList.add('text-green-700');
+                statusMessage.classList.add('text-green-600');
+            } else {
+                statusBox.classList.add('bg-gray-50', 'border-gray-200');
+                statusTitle.classList.add('text-gray-700');
+                statusMessage.classList.add('text-gray-600');
+            }
+        }
+
+        /** Resets all log fields. */
+        function resetLogs() {
+            transcriptionText.textContent = 'Awaiting command...';
+            intentJson.textContent = 'Awaiting transcription...';
+            actionResult.textContent = 'Awaiting intent processing...';
+        }
+
+        /** Formats JSON nicely for display. */
+        function formatJson(json) {
+            try {
+                // Ensure text is interpreted as a JSON object if it's a string
+                if (typeof json === 'string') {
+                    json = JSON.parse(json);
+                }
+                return JSON.stringify(json, null, 2);
+            } catch (e) {
+                return String(json);
+            }
+        }
+
+        /** Handles button UI changes for recording state. */
+        function setRecordingState(recording) {
+            isRecording = recording;
+
+            // Always disable temporarily during transition
+            micButton.disabled = true; 
+
+            // Clear dynamic classes
+            micButton.classList.remove('bg-indigo-500', 'bg-red-500', 'mic-pulse', 'focus:ring-indigo-300');
+
+            if (recording) {
+                // Use spread syntax or multiple arguments for classList.add to avoid InvalidCharacterError
+                micButton.classList.add('bg-red-500', 'mic-pulse');
+                micButton.disabled = false; // Enable stop button
+            } else {
+                // Idle or Processing state
+                micButton.classList.add('bg-indigo-500', 'focus:ring-indigo-300');
+                // Disabled state is handled in startRecording failure or sendAudio finally block
+            }
+            
+            // Update icon and label
+            if (recording) {
+                micIcon.innerHTML = '<i data-lucide="square" class="w-10 h-10"></i>';
+                micLabel.textContent = 'Recording... Click to Stop';
+            } else {
+                micIcon.innerHTML = '<i data-lucide="mic" class="w-10 h-10"></i>';
+                micLabel.textContent = 'Click to Speak';
+            }
+            
+            // Re-render lucide icons
+            lucide.createIcons(); 
+        }
+
+        // --- Recording Logic ---
+
+        /** Starts the audio recording process. */
+        async function startRecording() {
+            resetLogs();
+            updateStatus('Starting', 'Requesting microphone access...');
+            micButton.disabled = true; // Disable initial click button immediately
+
+            try {
+                // Get user's microphone stream
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioChunks = [];
+
+                // Initialize MediaRecorder
+                mediaRecorder = new MediaRecorder(stream);
+                mediaRecorder.ondataavailable = event => {
+                    audioChunks.push(event.data);
+                };
+
+                // CRITICAL FIX: Only set the recording state to TRUE when recording actually starts
+                mediaRecorder.onstart = () => {
+                    setRecordingState(true); // This enables the button as a STOP button
+                    updateStatus('Recording', 'Speak your command now...');
+                };
+
+                mediaRecorder.onstop = () => {
+                    // Create audio blob and send it
+                    const audioBlob = new Blob(audioChunks, { type: 'audio/m4a' });
+                    sendAudio(audioBlob);
+                    
+                    // Stop tracks to release microphone
+                    stream.getTracks().forEach(track => track.stop());
+                    
+                    // Reset UI for processing state right after stopping
+                    micButton.disabled = true;
+                    micButton.classList.remove('bg-red-500', 'mic-pulse');
+                    micButton.classList.add('bg-indigo-500', 'focus:ring-indigo-300');
+                    micIcon.innerHTML = '<i data-lucide="loader" class="w-10 h-10 animate-spin"></i>';
+                    micLabel.textContent = 'Processing...';
+                    lucide.createIcons();
+                };
+
+                mediaRecorder.start();
+
+            } catch (err) {
+                console.error('Error accessing microphone:', err);
+                updateStatus('Error', 'Could not access microphone. Please check permissions.', true);
+                setRecordingState(false);
+                micButton.disabled = false; // Re-enable if starting failed
+            }
+        }
+
+        /** Stops the audio recording. */
+        function stopRecording() {
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+                // Ensure we call stop on the mediaRecorder, which triggers the onstop event handler
+                mediaRecorder.stop();
+                isRecording = false; // Update internal state
+                updateStatus('Processing', 'Sending audio for transcription and intent extraction...');
+            }
+        }
+
+        // --- API Interaction Logic ---
+
+        /** Sends the audio blob to the /transcribe endpoint. */
+        async function sendAudio(audioBlob) {
+            const formData = new FormData();
+            // Naming the file 'file' as expected by Flask backend
+            formData.append('file', audioBlob, 'voice_command.m4a');
+
+            try {
+                // 1. Send Audio to /transcribe
+                const transcribeResponse = await fetch(TRANSCRIBE_URL, {
+                    method: 'POST',
+                    body: formData,
+                });
+                
+                if (!transcribeResponse.ok) {
+                    const errorText = await transcribeResponse.text();
+                    throw new Error(`Transcription service failed with status ${transcribeResponse.status}: ${errorText.substring(0, 100)}...`);
+                }
+
+                const transcribeData = await transcribeResponse.json();
+                
+                const { text, intent } = transcribeData;
+                transcriptionText.textContent = text || 'N/A';
+                
+                // Intent comes as a string JSON from your Python parser, so we parse it here for display
+                const parsedIntent = JSON.parse(intent);
+                intentJson.textContent = formatJson(parsedIntent);
+
+                updateStatus('Intent Extracted', `Transcribed: "${text}". Now processing action...`);
+
+                // 2. Send Intent to /schedule
+                const intentPayload = { intent: parsedIntent };
+                
+                const scheduleResponse = await fetch(SCHEDULE_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(intentPayload),
+                });
+                
+                if (!scheduleResponse.ok) {
+                    // Attempt to parse JSON error message from the backend
+                    let errorData;
+                    try {
+                        errorData = await scheduleResponse.json();
+                    } catch (e) {
+                        errorData = { error: await scheduleResponse.text() };
+                    }
+                    throw new Error(errorData.error || `Calendar action failed with status ${scheduleResponse.status}`);
+                }
+                
+                const scheduleData = await scheduleResponse.json();
+
+                // 3. Process Final Calendar Action Result
+                processActionSuccess(scheduleData);
+
+            } catch (error) {
+                console.error('Workflow Error:', error);
+                actionResult.textContent = `Error: ${error.message}`;
+                updateStatus('Failure', `An error occurred during the workflow. Details: ${error.message}`, true);
+            } finally {
+                // Re-enable the main mic button for a new recording attempt
+                setRecordingState(false);
+                micButton.disabled = false;
+            }
+        }
+        
+        /** Formats and displays the successful action result. */
+        function processActionSuccess(data) {
+            const status = data.status || 'Success';
+            let message = 'Action completed. Check log for details.';
+            
+            if (status.includes('created')) {
+                message = `Event **'${data.summary}'** was created on your calendar. Start: ${data.start_time}`;
+            } else if (status.includes('deleted')) {
+                message = `Event **'${data.summary}'** has been successfully cancelled.`;
+            } else if (status.includes('rescheduled')) {
+                message = `Event **'${data.summary}'** has been rescheduled. New Start: ${data.new_start_time}`;
+            } else if (status.includes('conflict')) {
+                message = `**Conflict Detected!** Could not create event: ${data.message}`;
+                updateStatus('Conflict', message, true);
+            } else {
+                 message = `Action completed with status: ${status}. Check log for details.`;
+            }
+
+            actionResult.textContent = formatJson(data);
+            updateStatus(status.includes('conflict') ? 'Conflict' : 'Success', message);
+        }
+
+        // --- Event Listener ---
+        micButton.addEventListener('click', () => {
+            // Check if we are currently recording (stop button enabled)
+            if (isRecording) {
+                stopRecording();
+            } else {
+                // Check if the button is not disabled (e.g., during processing)
+                if (!micButton.disabled) {
+                    startRecording();
+                }
+            }
+        });
+
+        // Initialize icons after DOM load
+        document.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons();
+            // Check for MediaRecorder support
+            if (!navigator.mediaDevices || !window.MediaRecorder) {
+                updateStatus('Browser Incompatible', 'Your browser does not fully support audio recording (MediaRecorder). Please use Chrome or Firefox.', true);
+                micButton.disabled = true;
+                micButton.classList.add('opacity-50', 'cursor-not-allowed');
+            }
+        });
+
+    </script>
+</body>
+</html>
